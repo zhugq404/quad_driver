@@ -1,0 +1,8 @@
+# 统一换行符，避免 Windows/Linux 来回改行尾造成的假改动
+* text=auto eol=lf
+
+# 这些是二进制/无需转换
+*.png  binary
+*.jpg  binary
+*.bin  binary
+*.elf  binary
