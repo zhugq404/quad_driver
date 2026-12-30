@@ -71,9 +71,14 @@ public:
         const float yawRateSp   = yawCmd * maxYawRate_;
 
         // ---- 内环：角速度 -> 混控量 ----
-        const float rollOut  = pidRollRate_.update(rollRateSp,  gyroRoll,  dt);
-        const float pitchOut = pidPitchRate_.update(pitchRateSp, gyroPitch, dt);
-        const float yawOut   = pidYawRate_.update(yawRateSp,    gyroYaw,   dt);
+        // 纠正量必须限幅：PID 一旦饱和，纠正量会盖过油门，四个电机各自满速 →
+        // 表现就是"解锁后电机乱转、机身直接翻过去"。留一部分余量给飞行员。
+        const float rollOut  = constrain(pidRollRate_.update(rollRateSp,  gyroRoll,  dt),
+                                         -MIX_CORR_MAX, MIX_CORR_MAX);
+        const float pitchOut = constrain(pidPitchRate_.update(pitchRateSp, gyroPitch, dt),
+                                         -MIX_CORR_MAX, MIX_CORR_MAX);
+        const float yawOut   = constrain(pidYawRate_.update(yawRateSp,    gyroYaw,   dt),
+                                         -MIX_CORR_MAX * 0.6f, MIX_CORR_MAX * 0.6f);
 
         return mixQuad(throttle, rollOut, pitchOut, yawOut);
     }

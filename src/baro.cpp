@@ -126,16 +126,17 @@ bool Baro::update() {
     return true;
 }
 
-void Baro::setGroundLevel() {
-    // 连续采样 32 次取平均，降低噪声
+void Baro::setGroundLevel(uint8_t samples, uint8_t gapMs) {
+    // 连续采样取平均，降低噪声（开机用 32 次；解锁时用 8 次，避免阻塞遥控循环太久）
+    if (samples < 1) samples = 1;
     double sum = 0;
     int n = 0;
-    for (int i = 0; i < 32; ++i) {
+    for (uint8_t i = 0; i < samples; ++i) {
         if (update()) {
             sum += pressurePa_;
             n++;
         }
-        delay(10);
+        if (gapMs) delay(gapMs);
     }
     if (n > 0) groundPressure_ = (float)(sum / n);
     altitude_ = 0;

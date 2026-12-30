@@ -22,7 +22,9 @@ public:
     float altitudeM() const { return altitude_; }
 
     /// 以当前气压作为零高度基准，起飞前调用一次
-    void setGroundLevel();
+    /// @param samples 采样次数（默认 32，开机时用；解锁时用 8 以缩短阻塞）
+    /// @param gapMs   每次采样间隔（ms）
+    void setGroundLevel(uint8_t samples = 32, uint8_t gapMs = 10);
 
     float pressurePa() const { return pressurePa_; }
     float temperatureC() const { return temperatureC_; }

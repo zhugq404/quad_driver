@@ -66,6 +66,10 @@ static AutoAction autoAction = AutoAction::None;
 static uint32_t   autoStartMs = 0;
 static uint32_t   autoLandDurationMs = 0;   ///< 自动降落的兜底时长（气压计判不出落地时用）
 
+/// 定高常开：解锁后只要把油门推过 ALT_AUTO_ON_THR，就自动转入定高
+static bool     altAutoOn = true;    ///< 是否允许"自动进入定高"（手动关定高会置 false）
+static uint32_t altExitMs = 0;       ///< 定高状态下油门杆拉到底的起始时刻
+
 // ============================ 运行模式 ============================
 enum class Mode : uint8_t {
     Idle,
@@ -168,6 +172,8 @@ static void disarm() {
     controller.reset();
     altHold.enable(false, 0.0f, 0.0f);
     autoAction = AutoAction::None;
+    altExitMs  = 0;
+    altAutoOn  = true;      ///< 下次解锁仍然"定高常开"
     // 关键：上锁后自动回到"待机"模式。
     // 否则模式会一直停在 Fly，而校准 / 定高 / 一键起飞都要求"非飞行模式"，
     // 表现就是"解锁一次再上锁，就得回串口敲 0 或 9 才能再操作"。
@@ -178,9 +184,12 @@ static void disarm() {
 static void armNow() {
     armed = true;
     controller.reset();
-    if (baroOk) baro.setGroundLevel();   // 约 0.3s，此时电机还没转，是安全时刻
+    altHold.enable(false, 0.0f, 0.0f);   // 定高先关：等推油门起飞那一刻自动进入
+    altAutoOn = true;
+    altExitMs = 0;
+    if (baroOk) baro.setGroundLevel(8, 8);  // 8x8ms=64ms，别卡住遥控循环，此时电机还没转，是安全时刻
     if (headless) headlessYawRef = imu.yaw();
-    Serial.println("[解锁] 电机待命，缓慢加油门起飞");
+    Serial.println("[解锁] 电机待命：油门往上推就起飞，推过 35% 自动进入定高");
 }
 
 static void stopAllOutputs() {
@@ -460,8 +469,15 @@ static void actAltHold(bool on) {
     if (on && !baroOk) { say("[定高] 气压计未就绪，无法开启"); return; }
     if (on && !armed)  { say("[定高] 请先解锁再开定高"); return; }
     altHold.enable(on, baro.altitudeM(), rc.command().throttle);
-    if (on) sayf("[定高] 已开启，目标 %.2f 米；油门杆居中=保持高度，推杆=升降", altHold.target());
-    else    say("[定高] 已关闭，油门恢复手动");
+    altExitMs = 0;
+    if (on) {
+        altAutoOn = true;
+        sayf("[定高] 已开启，目标 %.2f 米；油门杆居中=保持高度，推杆=升降", altHold.target());
+    } else {
+        // 手动关掉定高就尊重用户：本次解锁期间不再自动进入
+        altAutoOn = false;
+        say("[定高] 已关闭，油门恢复手动（本次解锁不再自动定高，重新解锁可恢复）");
+    }
 }
 
 /// 控制端随时设定目标高度（定高未开则自动打开）
@@ -1022,6 +1038,14 @@ void loop() {
     // ---------- 各模式行为 ----------
     switch (mode) {
         case Mode::MotorSweep: {
+            // 每步打印"现在该谁转"，用来核对电机接线顺序（翻跟头 90% 是这里错了）
+            static const char* kPos[4] = {
+                "前左(M1/GPIO32)", "前右(M2/GPIO33)", "后左(M3/GPIO25)", "后右(M4/GPIO23)"};
+            static int8_t printedIdx = -1;
+            if (printedIdx != sweepIndex) {
+                printedIdx = (int8_t)sweepIndex;
+                sayf("[测试] 现在转动的是 【%s】 —— 请确认转的是这个角（机头朝前看）", kPos[sweepIndex]);
+            }
             const uint32_t elapsed = millis() - sweepStartMs;
             if (elapsed < 600) {
                 motors.writeOne(sweepIndex, 0.30f);
@@ -1197,12 +1221,35 @@ void loop() {
 
             // ---- 输出：定高 -> 无头变换 -> 串级 PID -> 混控 -> 电机 ----
             if (armed) {
-                // 自动动作期间忽略油门杆，避免手抖干扰；其余时间摇杆居中=保持高度
+                // 自动动作期间忽略油门杆，避免手抖干扰
                 const float pilotThr = autoBusy ? 0.5f : c.throttle;
+
+                // ★ 定高常开：解锁后只要把油门推过 ALT_AUTO_ON_THR 就自动进入定高，
+                //   之后油门杆居中=保持高度，上推=升、下压=降。
+                if (!autoBusy && !altHold.enabled() && altAutoOn && baroOk &&
+                    pilotThr > ALT_AUTO_ON_THR) {
+                    altHold.enable(true, baro.altitudeM(), pilotThr);
+                    altExitMs = 0;
+                    sayf("[定高] 自动进入定高，目标 %.2f 米；油门杆居中=保持高度", altHold.target());
+                }
 
                 float thr = altHold.enabled()
                           ? altHold.update(pilotThr, baro.altitudeM(), baroOk, dt)
                           : pilotThr;
+
+                // 定高中把油门杆拉到底并保持 → 退出定高，恢复直接油门好落地停桨
+                if (altHold.enabled()) {
+                    if (pilotThr < 0.05f) {
+                        if (altExitMs == 0) altExitMs = millis();
+                        else if (millis() - altExitMs > ALT_AUTO_EXIT_MS) {
+                            altHold.enable(false, 0.0f, 0.0f);
+                            altExitMs = 0;
+                            say("[定高] 已退出（油门杆拉到底），恢复直接油门，可落地停桨");
+                        }
+                    } else {
+                        altExitMs = 0;
+                    }
+                }
 
                 // 无头模式：把"世界坐标"的摇杆指令旋转到机体坐标
                 float rollCmd  = c.roll;
@@ -1214,13 +1261,20 @@ void loop() {
                     pitchCmd =  c.pitch * cd - c.roll * sd;
                 }
 
-                if (thr < IDLE_THROTTLE) thr = IDLE_THROTTLE;
-                const MixOutput o = controller.update(
-                    thr, rollCmd, pitchCmd, c.yaw,
-                    imu.roll(), imu.pitch(),
-                    imu.gyroX(), imu.gyroY(), imu.gyroZ(),
-                    dt);
-                motors.write(o.m1, o.m2, o.m3, o.m4);
+                // ★ 油门在门限以下 = 电机全停：解锁后不会因为姿态纠正自己转起来，
+                //   同时也避免 PID 积分在静止时累积（这正是"解锁就翻跟头"的放大器）。
+                if (!altHold.enabled() && pilotThr < MOTOR_START_THR) {
+                    motors.stopAll();
+                    controller.reset();
+                } else {
+                    if (thr < IDLE_THROTTLE) thr = IDLE_THROTTLE;
+                    const MixOutput o = controller.update(
+                        thr, rollCmd, pitchCmd, c.yaw,
+                        imu.roll(), imu.pitch(),
+                        imu.gyroX(), imu.gyroY(), imu.gyroZ(),
+                        dt);
+                    motors.write(o.m1, o.m2, o.m3, o.m4);
+                }
             } else {
                 motors.stopAll();
             }

@@ -87,6 +87,12 @@ constexpr float TAKEOFF_HOVER       = 0.50f;   ///< 一键起飞时的初始悬�
 constexpr float LAND_DONE_ALT_M     = 0.12f;   ///< 自动降落判定"已落地"的高度
 constexpr uint32_t LAND_MIN_MS      = 1200;    ///< 自动降落至少持续这么久才允许判定落地
 
+// ---- 定高常开（解锁后自动生效）----
+constexpr float    ALT_AUTO_ON_THR   = 0.35f;  ///< 油门推过这个值就自动进入定高（≈起飞那一刻）
+constexpr float    MOTOR_START_THR   = 0.03f;  ///< 低于这个油门电机完全不转（解锁后不会自己窜）
+constexpr uint32_t ALT_AUTO_EXIT_MS  = 1500;   ///< 定高中把油门杆拉到底超过这么久 → 退出定高准备落地
+constexpr float    MIX_CORR_MAX      = 0.45f;  ///< 姿态纠正量上限（防止纠正量盖过油门导致翻飞）
+
 // ============================ 蜂鸣器 ============================
 constexpr int PIN_BUZZER = 27;
 
