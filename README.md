@@ -72,7 +72,34 @@ pio device monitor -b 115200
 
 > 首次编译会自动下载 ESP32 工具链和两个依赖库（WebSockets、ArduinoJson），耗时较长。
 
-### 2.1 自动化自检脚本（PC 端，需要 Python + pyserial）
+### 2.1 换一台电脑 / 别人拿到仓库后怎么跑
+
+**代码是完整的**：clone 下来就能编译，不需要额外拷贝文件。
+
+```bash
+git clone https://github.com/zhugq404/quad_driver.git
+cd quad_driver
+pip install -r requirements.txt     # 只有跑 selftest.py / tilt_test.py 才需要 pyserial
+pio run                             # 首次会联网下载 ESP32 平台与两个库（几分钟）
+git config user.name  "你的名字"     # 每台机器都要单独设一次
+git config user.email "你的邮箱"
+```
+
+没进仓库、也**不需要**拷贝的东西（都是本机自动生成或本机专有）：
+
+| 内容 | 原因 |
+|---|---|
+| `.pio/` | 编译产物，几百 MB，`pio run` 会重新生成 |
+| `.vscode/c_cpp_properties.json`、`settings.json` | 含本机绝对路径，故意忽略 |
+| `selftest.log`、`tilt.log` | 测试输出 |
+
+换电脑**不影响**的东西：IMU 轴向映射、加速度零位等校准数据存在 **ESP32 自己的 Flash** 里，
+换电脑照旧有效；只有换**板子**才需要重做一次校准（网页『调试』里的 ①②③）。
+
+另外两点：脚本里的串口名要改（`-p COM6` → 新机器的端口，Linux 是 `/dev/ttyUSB0`，
+需要把用户加进 `dialout` 组）；两台电脑同时改就先 `git pull --rebase` 再动手。
+
+### 2.2 自动化自检脚本（PC 端，需要 Python + pyserial）
 
 ```bash
 python selftest.py -p COM6      # 复位 → 启动日志 → 状态(p) → 算法自检(v) → IMU/气压/电池数据流，输出结论
