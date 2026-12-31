@@ -101,6 +101,11 @@ public:
     bool isReady() const { return ready_; }
 
     // ---- 标定得到的零位偏置（诊断用）----
+    /// 陀螺零偏（芯片坐标系，校准后应接近 0；|值| > 5°/s 说明校准失效或未校准）
+    float gyroBiasX() const { return gyroBiasX_; }
+    float gyroBiasY() const { return gyroBiasY_; }
+    float gyroBiasZ() const { return gyroBiasZ_; }
+
     float accelOffsetX() const { return axOff_; }   ///< m/s^2
     float accelOffsetY() const { return ayOff_; }
     float accelOffsetZ() const { return azOff_; }

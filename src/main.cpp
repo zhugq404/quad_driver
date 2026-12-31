@@ -69,6 +69,10 @@ static uint32_t   autoLandDurationMs = 0;   ///< 自动降落的兜底时长（�
 /// 定高常开：解锁后只要把油门推过 ALT_AUTO_ON_THR，就自动转入定高
 static bool     altAutoOn = true;    ///< 是否允许"自动进入定高"（手动关定高会置 false）
 static uint32_t altExitMs = 0;       ///< 定高状态下油门杆拉到底的起始时刻
+static uint32_t ahOnMs    = 0;       ///< 定高本次开启的时刻（拉到底退出要在 3 秒后才允许）
+
+/// 单杆模式：只用左摇杆（上=升 下=降 左右=转向），自动保持水平，右摇杆不参与
+static bool soloMode = true;
 
 // ============================ 运行模式 ============================
 enum class Mode : uint8_t {
@@ -173,6 +177,7 @@ static void disarm() {
     altHold.enable(false, 0.0f, 0.0f);
     autoAction = AutoAction::None;
     altExitMs  = 0;
+    ahOnMs     = 0;
     altAutoOn  = true;      ///< 下次解锁仍然"定高常开"
     // 关键：上锁后自动回到"待机"模式。
     // 否则模式会一直停在 Fly，而校准 / 定高 / 一键起飞都要求"非飞行模式"，
@@ -187,9 +192,12 @@ static void armNow() {
     altHold.enable(false, 0.0f, 0.0f);   // 定高先关：等推油门起飞那一刻自动进入
     altAutoOn = true;
     altExitMs = 0;
+    ahOnMs    = 0;
     if (baroOk) baro.setGroundLevel(8, 8);  // 8x8ms=64ms，别卡住遥控循环，此时电机还没转，是安全时刻
     if (headless) headlessYawRef = imu.yaw();
-    Serial.println("[解锁] 电机待命：油门往上推就起飞，推过 35% 自动进入定高");
+    Serial.println(soloMode
+        ? "[解锁] 单杆模式：左摇杆 上=升 下=降 左右=转向；推过 35% 自动进入定高"
+        : "[解锁] 电机待命：油门往上推就起飞，推过 35% 自动进入定高；右摇杆控制前后左右");
 }
 
 static void stopAllOutputs() {
@@ -358,6 +366,8 @@ static void actPrintStatus() {
              imu.accelX(), imu.accelY(), imu.accelZ());
         sayf("加速度零位: %+.3f / %+.3f / %+.3f m/s2",
              imu.accelOffsetX(), imu.accelOffsetY(), imu.accelOffsetZ());
+        sayf("陀螺零偏  : %+.1f / %+.1f / %+.1f °/s  (静止放平应≈0；偏大就重做 ca)",
+             imu.gyroBiasX(), imu.gyroBiasY(), imu.gyroBiasZ());
         sayf("温度      : %.1f C", imu.temperatureC());
     } else {
         say("IMU       : 未初始化");
@@ -376,8 +386,9 @@ static void actPrintStatus() {
     sayf("传感器    : IMU %s (连错 %u)  BMP280 %s (连错 %u)",
          imuOk ? "OK" : "失联", (unsigned)imuFail_,
          baroOk ? "OK" : "失联", (unsigned)baroFail_);
-    sayf("定高/无头 : %s / %s",
+    sayf("定高/无头 : %s / %s", 
          altHold.enabled() ? "开" : "关", headless ? "开" : "关");
+    sayf("单杆模式  : %s", soloMode ? "开（只用左摇杆）" : "关（两个摇杆都参与）");
     if (altHold.enabled()) {
         sayf("  目标高度: %.2f m  当前 %.2f m  升降 %+.2f m/s  悬停油门 %.2f",
              altHold.target(), altHold.altitude(), altHold.rate(), altHold.hoverThrottle());
@@ -470,6 +481,7 @@ static void actAltHold(bool on) {
     if (on && !armed)  { say("[定高] 请先解锁再开定高"); return; }
     altHold.enable(on, baro.altitudeM(), rc.command().throttle);
     altExitMs = 0;
+    ahOnMs    = on ? millis() : 0;
     if (on) {
         altAutoOn = true;
         sayf("[定高] 已开启，目标 %.2f 米；油门杆居中=保持高度，推杆=升降", altHold.target());
@@ -486,6 +498,7 @@ static void actSetTargetAlt(float m) {
     if (!altHold.enabled()) {
         if (!armed) { say("[定高] 请先解锁再设定高度"); return; }
         altHold.enable(true, baro.altitudeM(), rc.command().throttle);
+        ahOnMs = millis();
         say("[定高] 已自动开启");
     }
     altHold.setTarget(m);
@@ -524,6 +537,7 @@ static void actTakeoff() {
     if (mode != Mode::Fly) setMode(Mode::Fly);
     armNow();
     altHold.enableWithTarget(TAKEOFF_ALT_M, TAKEOFF_HOVER, baro.altitudeM());
+    ahOnMs = millis();
     autoAction  = AutoAction::Takeoff;
     autoStartMs = millis();
     buzzer.beep(200);
@@ -605,6 +619,15 @@ static void runDebugCommand(const char* in) {
     if (!strcmp(cmd, "to"))        { actTakeoff();     return; }
     if (!strcmp(cmd, "ld"))        { actAutoLand();    return; }
     if (!strcmp(cmd, "pin"))       { actPinTest();     return; }
+    if (!strcmp(cmd, "solo") || !strcmp(cmd, "solo1") || !strcmp(cmd, "solo0")) {
+        if      (!strcmp(cmd, "solo1")) soloMode = true;
+        else if (!strcmp(cmd, "solo0")) soloMode = false;
+        else                             soloMode = !soloMode;
+        sayf("[单杆] %s：%s", soloMode ? "已开启" : "已关闭",
+             soloMode ? "只用左摇杆 上=升 下=降 左右=转向，自动保持水平"
+                      : "左右两个摇杆都参与（横滚/俯仰由右摇杆控制）");
+        return;
+    }
     if (cmd[0] == 'g' || !strncmp(cmd, "alt", 3)) {
         const char* num = (cmd[0] == 'g') ? cmd + 1 : cmd + 3;
         if (*num == '\0') { sayf("[定高] 当前目标 %.2f 米（用法：g1.5）", altHold.target()); return; }
@@ -621,6 +644,7 @@ static void runDebugCommand(const char* in) {
         say("  tmap  自检方向校准算法（模拟 24 种装法，不需要真摆放）");
         say("  bat   电池检测诊断（ADC 原始值/毫伏/校准方式）");
         say("  ah    定高 开/关        hl  无头模式 开/关");
+        say("  solo  单杆模式 开/关（默认开：只用左摇杆升降+转向）");
         say("  to    一键起飞          ld  自动降落");
         say("  g1.5  设定目标高度 1.5 米（定高未开则自动打开）");
         say("  pin   引脚输出测试：四个电机脚依次 100% 输出，用万用表量电压");
@@ -1230,6 +1254,7 @@ void loop() {
                     pilotThr > ALT_AUTO_ON_THR) {
                     altHold.enable(true, baro.altitudeM(), pilotThr);
                     altExitMs = 0;
+                    ahOnMs    = millis();
                     sayf("[定高] 自动进入定高，目标 %.2f 米；油门杆居中=保持高度", altHold.target());
                 }
 
@@ -1239,7 +1264,9 @@ void loop() {
 
                 // 定高中把油门杆拉到底并保持 → 退出定高，恢复直接油门好落地停桨
                 if (altHold.enabled()) {
-                    if (pilotThr < 0.05f) {
+                    // 必须开启满 3 秒才允许"拉到底退出"，
+                    // 否则解锁时油门本来就在最底 → 一开定高就立刻退出（旧版 bug）
+                    if (pilotThr < 0.05f && ahOnMs != 0 && millis() - ahOnMs > 3000) {
                         if (altExitMs == 0) altExitMs = millis();
                         else if (millis() - altExitMs > ALT_AUTO_EXIT_MS) {
                             altHold.enable(false, 0.0f, 0.0f);
@@ -1252,8 +1279,9 @@ void loop() {
                 }
 
                 // 无头模式：把"世界坐标"的摇杆指令旋转到机体坐标
-                float rollCmd  = c.roll;
-                float pitchCmd = c.pitch;
+                // 单杆模式：右摇杆不参与，自动保持水平，只留左摇杆的升降 + 转向
+                float rollCmd  = soloMode ? 0.0f : c.roll;
+                float pitchCmd = soloMode ? 0.0f : c.pitch;
                 if (headless) {
                     const float d  = (imu.yaw() - headlessYawRef) * DEG_TO_RAD;
                     const float cd = cosf(d), sd = sinf(d);
@@ -1291,9 +1319,35 @@ void loop() {
     buzzer.update();
 
     // ---------- 串口命令 ----------
+    // 缓冲整行后再分发
+    static char     serLine[24];
+    static uint8_t  serLineLen = 0;
+    static uint32_t serLastCharMs = 0;
+    // 整行解析：否则 "nose" 会先被当成 'n'（方向校准）再被当成 'o'（一键起飞），
+    // 一边校准一边上桨起飞 —— 必须避免这种"字母误触发"。
     while (Serial.available()) {
-        const int c = Serial.read();
-        if (c > 0) handleCommand((char)c);
+        const int ci = Serial.read();
+        if (ci <= 0) continue;
+        if (ci == '\r' || ci == '\n') {
+            if (serLineLen >= 1) {
+                if (serLineLen == 1) {
+                    handleCommand(serLine[0]);              // 单键命令
+                } else {
+                    serLine[serLineLen] = '\0';
+                    runDebugCommand(serLine);               // 整行命令（ca / nose / solo…）
+                }
+            }
+            serLineLen = 0;
+        } else if (serLineLen < sizeof(serLine) - 1) {
+            serLine[serLineLen++] = (char)ci;
+        }
+        serLastCharMs = millis();
+    }
+    // 单字符命令延时 30ms 执行：这样"只发一个 1 不加回车"照样有效，
+    // 而正在输入 ca/nose/pin 这种单词时不会中途误触发。
+    if (serLineLen == 1 && millis() - serLastCharMs > 30) {
+        handleCommand(serLine[0]);
+        serLineLen = 0;
     }
 }
 // 注：部分内容可能由AI生成

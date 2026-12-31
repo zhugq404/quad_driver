@@ -234,6 +234,21 @@ bool IMU::calibrateGyro(uint16_t samples) {
         azOff_ = 0.0f;
     }
 
+    // 姿势自检：本工程把"校准当时的姿态"当作水平 0°，
+    // 所以如果校准时飞机是歪的，零位里就带了一个假倾斜（飞机会一直想纠正它）。
+    const float aRoll  = atan2f(-meanAy, meanAz) * RAD_TO_DEG;
+    const float aPitch = atan2f(meanAx, sqrtf(meanAy * meanAy + meanAz * meanAz)) * RAD_TO_DEG;
+    if (fabsf(aRoll) > 8.0f || fabsf(aPitch) > 8.0f) {
+        Serial.printf("[校准] 警告：校准时机身不水平 (roll %+.1f° pitch %+.1f°)，零位会带偏差\n",
+                      aRoll, aPitch);
+        Serial.println("[校准] 请把飞机放在真正水平的台面上、静止 3 秒后重做 ca");
+    }
+    if (fabsf(gyroBiasX_) > 5.0f || fabsf(gyroBiasY_) > 5.0f || fabsf(gyroBiasZ_) > 5.0f) {
+        Serial.printf("[校准] 警告：陀螺零偏偏大 (%.1f / %.1f / %.1f °/s)，可能校准时在动\n",
+                      gyroBiasX_, gyroBiasY_, gyroBiasZ_);
+        Serial.println("[校准] 请静止后重做 ca");
+    }
+
     // 校准后把当前姿态作为"水平 0 度"基准
     roll_ = 0.0f;
     pitch_ = 0.0f;

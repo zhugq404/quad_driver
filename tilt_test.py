@@ -38,6 +38,17 @@ LINE_RE = re.compile(
 
 DT_NOMINAL = 1.0 / 50.0
 
+# 录制期间的动作提示（时间按 --sec 等比缩放），最后一项是摆动自洽性检查
+STEPS = [
+    (5.0,  '① 平放静止（基准）'),
+    (8.0,  '② 机头朝上抬起约 45°，保持不动'),
+    (4.0,  '③ 放平'),
+    (8.0,  '④ 向右滚（右侧压低）约 45°，保持不动'),
+    (4.0,  '⑤ 放平'),
+    (6.0,  '⑥ 水平俯视，顺时针转约 90°，再逆时针转回'),
+    (12.0, '⑦ 快速左右摆动 / 小幅扭动'),
+]
+
 
 def corr(xs, ys):
     n = len(xs)
@@ -58,6 +69,7 @@ def main():
     ap.add_argument('-p', '--port', default='COM6')
     ap.add_argument('-b', '--baud', type=int, default=115200)
     ap.add_argument('--sec', type=float, default=50.0, help='录制秒数')
+    ap.add_argument('--prep', type=float, default=5.0, help='开始录制前的准备倒计时秒数')
     ap.add_argument('-o', '--out', default='tilt.log')
     a = ap.parse_args()
 
@@ -88,13 +100,39 @@ def main():
     ser.write(b'3\n')                     # 打开 IMU 数据流
     time.sleep(0.5)
 
+    total = sum(d for d, _ in STEPS)
+    scale = a.sec / total
+    print()
+    print('=' * 58)
+    print('即将录制 %.0f 秒。请把飞机拿在手里（电机不会转），按顺序做：' % a.sec)
+    for i, (d, txt) in enumerate(STEPS):
+        print('  %5.1f ~ %5.1f 秒 : %s'
+              % (sum(x[0] for x in STEPS[:i]) * scale,
+                 sum(x[0] for x in STEPS[:i + 1]) * scale, txt))
+    print('=' * 58)
+    for k in range(int(a.prep), 0, -1):
+        print('  %2d 秒后开始录制…（现在把飞机平放，手别抖）' % k, end='\r')
+        time.sleep(1.0)
+    print('  开始录制！' + ' ' * 26)
+
     t0 = time.time()
     samples = []
     buf = ''
+    step_t = [sum(x[0] for x in STEPS[:i]) * scale for i in range(len(STEPS) + 1)]
+    step_i = -1
     while time.time() - t0 < a.sec:
         d = ser.read(8192)
         if not d:
             continue
+        el = time.time() - t0
+        si = 0
+        while si + 1 < len(step_t) and el >= step_t[si + 1]:
+            si += 1
+        if si != step_i:
+            step_i = si
+            msg = '[%3.0f 秒] %s' % (el, STEPS[si][1])
+            print('>>> ' + msg)
+            put('# ' + msg)
         buf += d.decode('utf-8', 'replace')
         while '\n' in buf:
             ln, buf = buf.split('\n', 1)
